@@ -85,6 +85,17 @@ Because fact ingestion is incremental and file-based — new order CSVs are drop
 
 > Note: Raw CSV extracts must be present under `/Volumes/fmcg/source_data/raw/<source>/`. Catalog and data source names are parameterized via notebook widgets.
 
+## Dataset
+
+The raw dataset used by this project is included in the repo under [`data/raw/`](data/raw/), mirroring the Unity Catalog volume layout:
+
+* `customers/customers.csv` — retail customers (~35 rows)
+* `products/products.csv` — products with categories (20 rows, incl. 2 duplicates)
+* `gross_price/gross_price.csv` — monthly gross prices per product (~100 rows, multiple date formats)
+* `orders/` — daily order extracts (152 CSVs, Jul–Nov 2025 full load + the Dec 2025 incremental batch, ~93k order lines total); shown in their post-ingestion `processed/` location — move them to `landing/` to re-run the pipeline from scratch
+
+To reproduce the pipeline, copy these folders into the volume's `raw/` path (order files into `orders/landing/`) and run the notebooks in the order given in [Getting Started](#getting-started).
+
 ## Author
 
 **Muhammed Bilal** — [bilalxmhd](https://github.com/bilalxmhd)
