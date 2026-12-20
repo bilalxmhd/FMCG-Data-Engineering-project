@@ -1,0 +1,90 @@
+# FMCG Data Engineering Project
+
+An end-to-end batch data engineering pipeline built on **Databricks** that ingests raw FMCG (fast-moving consumer goods) sales data — orders, customers, products, and monthly pricing — and refines it through a **medallion architecture** (Bronze → Silver → Gold) into analytics-ready Delta Lake tables under **Unity Catalog**.
+
+## Project Overview
+
+A sports-nutrition FMCG brand sells products (energy bars, protein bars, granola & cereals, recovery dairy, healthy snacks, electrolyte mixes) through retail customers across Indian cities. This project builds the lakehouse that lands the raw CSV extracts, cleans and conforms them, and produces a star-schema-style Gold layer for reporting and analytics.
+
+### Key capabilities
+
+* **Medallion architecture** — `fmcg.bronze` (raw as-landed), `fmcg.silver` (cleaned & conformed), `fmcg.gold` (analytics-ready dimensions and facts)
+* **Incremental loading** — new order files land in a `landing/` volume folder, are staged, merged, and archived to `processed/` so each file is ingested exactly once
+* **Delta Change Data Feed** — enabled on Bronze tables to track row-level changes
+* **Data quality handling** — duplicate removal (ROW_NUMBER dedup), trimming/whitespace fixes, date-format normalization (`yyyy/MM/dd`, `dd/MM/yyyy`, `yyyy-MM-dd`, …), invalid customer IDs set to a default key, and negative / `unknown` prices corrected
+* **Parameterized notebooks** — catalog and data source are exposed as widgets, so one notebook serves many sources
+* **Shared utilities** — a common `%run`-able utilities notebook defines the schema naming convention
+* **Monthly date dimension** — a calendar table at month grain with surrogate `date_key`, quarter and year-quarter columns
+* **Databricks Jobs orchestration** — pipelines are wired up as Jobs so the full flow runs whenever new data arrives
+
+## Architecture
+
+```
+UC Volume: /Volumes/fmcg/source_data/raw/<source>/{landing,processed}   (raw CSVs)
+        │
+        ▼
+   BRONZE  (fmcg.bronze.<source>)        raw append + read_timestamp + file metadata
+        │
+        ▼
+   SILVER  (fmcg.silver.<source>)        dedup, cleaning, standardization, joins
+        │
+        ▼
+   GOLD    (fmcg.gold.dim_*, fmcg.gold.fact_orders, fmcg.gold.sb_fact_orders)
+```
+
+## Repository Structure
+
+```
+FMCG-Data-Engineering-project/
+├── setup/
+│   ├── setup_catalog.ipynb              # Creates the fmcg catalog and bronze/silver/gold schemas
+│   ├── dim_date_table_creation.ipynb    # Builds fmcg.gold.dim_date (monthly grain, 2024-01 → 2025-12)
+│   └── utilities.ipynb                 # Shared schema-name variables, included via %run
+├── dim_process/
+│   ├── customer processing.ipynb        # customers → dim_customer (dedup, trim, city fixes)
+│   ├── products_data_processing.ipynb   # products → dim_product (dedup, category title-casing, product_code)
+│   └── pricing_data_processing.ipynb    # gross_price → monthly product prices (date & price cleanup)
+└── fact_process/
+    ├── order_processing.ipynb           # orders → fact_orders (full load, joins with products)
+    └── incremental_load.ipynb           # orders → sb_fact_orders (incremental staging + merge pattern)
+```
+
+## Data Model (Gold Layer)
+
+| Table | Type | Description |
+| --- | --- | --- |
+| `dim_date` | Dimension | Month-grain calendar with `date_key` (yyyymm), year, month, quarter, year_quarter |
+| `dim_customer` | Dimension | Retail customers (customer_id, customer_name, city) |
+| `dim_product` | Dimension | Products with categories and generated `product_code` |
+| Pricing (silver) | Fact-like | Monthly `gross_price` per `product_id` |
+| `fact_orders` / `sb_fact_orders` | Fact | Order lines (order_id, order_placement_date, customer_id, product_id, order_qty) |
+
+## Tech Stack
+
+* **Platform:** Databricks (notebooks on serverless compute)
+* **Processing:** PySpark / Spark SQL
+* **Storage & tables:** Delta Lake (Change Data Feed enabled) on Unity Catalog
+* **Governance:** Unity Catalog (catalogs, schemas, tables, volumes)
+
+## Orchestration with Databricks Jobs
+
+The notebooks are not meant to be run by hand — they are wired up as **Databricks Jobs** so the pipeline runs whenever new data arrives, with no manual execution:
+
+* **Dimension processing job** — runs the `dim_process/` notebooks (customers, products, gross pricing) as dependent tasks
+* **Fact processing job** — runs the `fact_process/` notebooks: `order_processing.ipynb` for the initial full load and `incremental_load.ipynb` to pick up each new batch
+* **Combined job** — chains the two, refreshing dimensions first and then processing facts
+
+Because fact ingestion is incremental and file-based — new order CSVs are dropped into the volume's `landing/` folder — running the fact job whenever new data arrives processes only the newly arrived batch (via the `staging_orders` table), merges it into Silver and Gold, and archives the files to `processed/`. Setup notebooks (`setup_catalog`, `dim_date_table_creation`) are one-time and run manually.
+
+## Getting Started
+
+1. Run `setup/setup_catalog.ipynb` once to create the `fmcg` catalog and the `bronze`, `silver`, `gold` schemas.
+2. Run `setup/dim_date_table_creation.ipynb` to build the date dimension.
+3. Run the dimension notebooks in `dim_process/` (customers, products, pricing) to populate the Silver/Gold dimension tables.
+4. Run `fact_process/order_processing.ipynb` for the initial fact load, and `fact_process/incremental_load.ipynb` to pick up new files dropped into the orders `landing/` folder.
+
+> Note: Raw CSV extracts must be present under `/Volumes/fmcg/source_data/raw/<source>/`. Catalog and data source names are parameterized via notebook widgets.
+
+## Author
+
+**Muhammed Bilal** — [bilalxmhd](https://github.com/bilalxmhd)
