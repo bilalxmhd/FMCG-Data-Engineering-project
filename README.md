@@ -20,17 +20,47 @@ A sports-nutrition FMCG brand sells products (energy bars, protein bars, granola
 ## Architecture
 
 ```
-UC Volume: /Volumes/fmcg/source_data/raw/<source>/{landing,processed}   (raw CSVs)
-        │
-        ▼
-   BRONZE  (fmcg.bronze.<source>)        raw append + read_timestamp + file metadata
-        │
-        ▼
-   SILVER  (fmcg.silver.<source>)        dedup, cleaning, standardization, joins
-        │
-        ▼
-   GOLD    (fmcg.gold.dim_*, fmcg.gold.fact_orders, fmcg.gold.sb_fact_orders)
+ ┌────────────────────────────────────────────────────────────────────┐
+ │ SOURCE — Unity Catalog volume /Volumes/fmcg/source_data/raw/        │
+ │   customers/*.csv    products/*.csv    gross_price/*.csv           │
+ │   orders/landing/*.csv  ──(archived after load)──▶  processed/    │
+ └──────────────────────────────┬─────────────────────────────────────┘
+                                ▼
+ ┌─────────────────────────── BRONZE ─────────────────────────────────┐
+ │ fmcg.bronze.{customers, products, gross_price, orders}             │
+ │ raw as-landed CSV · read_timestamp · file_name/file_size metadata │
+ │ Delta Change Data Feed enabled                                     │
+ └──────────────────────────────┬─────────────────────────────────────┘
+                                ▼
+ ┌─────────────────────────── SILVER ─────────────────────────────────┐
+ │ customers:  ROW_NUMBER dedup, trim, city standardization           │
+ │ products:   dedup, category title-casing, product_code (SHA-256)   │
+ │ gross_price: multi-format date parsing, price cleanup, product join│
+ │ orders:     qty/date validation, dedup, product join (incremental) │
+ └──────────────────────────────┬─────────────────────────────────────┘
+                                ▼
+ ┌──────────────────────────── GOLD ─────────────────────────────────┐
+ │ source-brand tables: sb_dim_customers, sb_dim_products,            │
+ │                      sb_dim_gross_price, sb_fact_orders (daily)   │
+ │ parent tables:       dim_customers, dim_products, dim_gross_price, │
+ │                      fact_orders (monthly) — merged via Delta MERGE│
+ │ static:              dim_date (month grain, 2024-01 → 2025-12)     │
+ └────────────────────────────────────────────────────────────────────┘
 ```
+
+### Orchestration — FMCG job task DAG
+
+```
+customer processing ─▶ products_data_processing ─▶ pricing_data_processing ─▶ incremental_load
+    (customers)            (products)                (gross_price)                (orders)
+                                                                                            │
+             staging table ─▶ silver MERGE ─▶ sb_fact_orders MERGE ─▶ monthly recalc ─▶ fact_orders MERGE
+                          + archive landing files to processed/
+```
+
+* Dimension tasks run first as a dependency chain (customers → products → pricing), then the incremental fact load picks up whatever is in the orders `landing/` folder
+* `order_processing.ipynb` (initial full fact load) and the `setup/` notebooks are one-time and run manually
+* All compute is Databricks serverless; tables and volumes are governed by Unity Catalog
 
 ## Repository Structure
 
