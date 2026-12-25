@@ -70,11 +70,49 @@ FMCG-Data-Engineering-project/
 
 The notebooks are not meant to be run by hand — they are wired up as **Databricks Jobs** so the pipeline runs whenever new data arrives, with no manual execution:
 
+* **FMCG job** — the end-to-end orchestrator: `customer processing` → `products_data_processing` → `pricing_data_processing`, then `incremental_load` as the final task; the [pipeline statistics](#pipeline-statistics) below were measured on this job
 * **Dimension processing job** — runs the `dim_process/` notebooks (customers, products, gross pricing) as dependent tasks
 * **Fact processing job** — runs the `fact_process/` notebooks: `order_processing.ipynb` for the initial full load and `incremental_load.ipynb` to pick up each new batch
 * **Combined job** — chains the two, refreshing dimensions first and then processing facts
 
 Because fact ingestion is incremental and file-based — new order CSVs are dropped into the volume's `landing/` folder — running the fact job whenever new data arrives processes only the newly arrived batch (via the `staging_orders` table), merges it into Silver and Gold, and archives the files to `processed/`. Setup notebooks (`setup_catalog`, `dim_date_table_creation`) are one-time and run manually.
+
+## Pipeline Statistics
+
+All numbers below are measured on the workspace, with the **FMCG job** (serverless compute) as the orchestrator: dimension task run times come from the latest full run (Dec 25, 2026), and the incremental fact load run time from its latest successful batch run (Dec 23, 2026).
+
+### Notebook run times & source tables
+
+| Notebook (FMCG job task) | Source tables read | Tables written / merged | Run time |
+| --- | --- | --- | --- |
+| `customer processing` | 1 — customers CSVs (`source_data/raw/customers`) | `bronze.customers`, `silver.customers`, `gold.sb_dim_customers` → `dim_customers` | ~55 s |
+| `products_data_processing` | 1 — products CSVs (`source_data/raw/products`) | `bronze.products`, `silver.products`, `gold.sb_dim_products` → `dim_products` | ~31 s |
+| `pricing_data_processing` | 2 — gross_price CSVs + `silver.products` | `bronze.gross_price`, `silver.gross_price`, `gold.sb_dim_gross_price` → `dim_gross_price` | ~32 s |
+| `incremental_load` | 3 — orders landing CSVs + `silver.products` + `gold.sb_fact_orders` | `bronze.orders` (append), `silver.orders`, `gold.sb_fact_orders`, `gold.fact_orders` | ~107 s |
+
+### Table row counts (as of Dec 25, 2026)
+
+| Layer | Table | Rows |
+| --- | --- | --- |
+| Bronze | `customers` | 39 |
+| Bronze | `gross_price` | 108 |
+| Bronze | `orders` | 62,477 |
+| Bronze | `products` | 20 |
+| Silver | `customers` | 35 |
+| Silver | `gross_price` | 90 |
+| Silver | `orders` | 48,645 |
+| Silver | `products` | 18 |
+| Gold | `dim_customers` | 53 |
+| Gold | `dim_date` | 24 |
+| Gold | `dim_gross_price` | 811 |
+| Gold | `dim_products` | 415 |
+| Gold | `fact_orders` | 96,727 |
+| Gold | `sb_dim_customers` | 35 |
+| Gold | `sb_dim_gross_price` | 90 |
+| Gold | `sb_dim_products` | 18 |
+| Gold | `sb_fact_orders` | 48,645 |
+
+**Totals:** 4 source datasets (customers, products, gross_price, orders — 185 raw CSV files, of which 182 are daily order extracts), 17 pipeline tables across the three medallion layers, and **258,250 rows** in total (Bronze 62,644 · Silver 48,788 · Gold 146,818).
 
 ## Getting Started
 
